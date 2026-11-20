@@ -270,3 +270,81 @@ def list_devices():
         ).fetchall()
 
     return [dict(row) for row in rows]
+
+
+
+
+
+
+def list_jobs(limit=50, device_id=None):
+    import json
+
+    limit = max(1, min(int(limit), 100))
+
+    with get_connection() as connection:
+        if device_id:
+            rows = connection.execute(
+                """
+                SELECT * FROM jobs
+                WHERE device_id = ?
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?
+                """,
+                (device_id, limit)
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                """
+                SELECT * FROM jobs
+                ORDER BY created_at DESC, rowid DESC
+                LIMIT ?
+                """,
+                (limit,)
+            ).fetchall()
+
+    jobs = []
+
+    for row in rows:
+        job = dict(row)
+        job["payload"] = json.loads(job["payload"])
+
+        if job["result"]:
+            job["result"] = json.loads(job["result"])
+
+        jobs.append(job)
+
+    return jobs
+
+
+def interrupt_stale_jobs(timeout_seconds=120):
+    from datetime import datetime, timedelta, timezone
+    import json
+
+    cutoff = (
+        datetime.now(timezone.utc)
+        - timedelta(seconds=timeout_seconds)
+    ).isoformat()
+
+    now = utc_now()
+
+    with get_connection() as connection:
+        cursor = connection.execute(
+            """
+            UPDATE jobs
+            SET status = 'interrupted',
+                result = ?,
+                updated_at = ?
+            WHERE status = 'running'
+              AND updated_at < ?
+            """,
+            (
+                json.dumps({
+                    "reason": "Job execution timed out",
+                    "retry_safe": False
+                }),
+                now,
+                cutoff
+            )
+        )
+
+        return cursor.rowcount

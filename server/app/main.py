@@ -18,10 +18,41 @@ from .database import (
     update_heartbeat,
     get_device,
     list_devices,
+    list_jobs, interrupt_stale_jobs
 )
 
 
 from datetime import datetime, timezone, timedelta
+
+import asyncio
+import logging
+
+from contextlib import suppress
+
+
+
+
+logger = logging.getLogger(__name__)
+
+
+async def monitor_stale_jobs():
+    while True:
+        await asyncio.sleep(30)
+
+        try:
+            interrupted = await asyncio.to_thread(
+                interrupt_stale_jobs,
+                timeout_seconds=120
+            )
+
+            if interrupted:
+                logger.warning(
+                    "Marked %s stale jobs as interrupted",
+                    interrupted
+                )
+
+        except Exception:
+            logger.exception("Job recovery monitor failed")
 
 
 
@@ -29,7 +60,24 @@ from datetime import datetime, timezone, timedelta
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     initialize_database()
-    yield
+
+    monitor_task = asyncio.create_task(
+        monitor_stale_jobs()
+    )
+
+    try:
+        yield
+    finally:
+        monitor_task.cancel()
+
+        with suppress(asyncio.CancelledError):
+            await monitor_task
+
+
+# @asynccontextmanager
+# async def lifespan(app: FastAPI):
+#     initialize_database()
+#     yield
 
 app = FastAPI(
     title="JARVIS Ultimate",
@@ -132,6 +180,33 @@ def submit_job(request: CommandRequest):
         "job_id": job_id,
         "status": "pending",
         "decision": decision
+    }
+
+
+
+
+@app.get(
+    "/jobs/history",
+    dependencies=[Depends(require_admin)]
+)
+def job_history(
+    limit: int = 50,
+    device_id: str | None = None
+):
+    if limit < 1 or limit > 100:
+        raise HTTPException(
+            status_code=400,
+            detail="Limit must be between 1 and 100"
+        )
+
+    jobs = list_jobs(
+        limit=limit,
+        device_id=device_id
+    )
+
+    return {
+        "count": len(jobs),
+        "jobs": jobs
     }
 
 
@@ -258,3 +333,25 @@ def get_devices():
             device["status"] = "offline"
 
     return {"devices": devices}
+
+
+
+
+
+
+
+
+@app.post(
+    "/jobs/recover",
+    dependencies=[Depends(require_admin)]
+)
+def recover_jobs():
+    interrupted = interrupt_stale_jobs(
+        timeout_seconds=120
+    )
+
+    return {
+        "success": True,
+        "interrupted_jobs": interrupted,
+        "message": "Stale jobs marked interrupted"
+    }
