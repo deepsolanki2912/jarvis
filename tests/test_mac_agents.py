@@ -34,19 +34,37 @@ def test_disallowed_application():
     assert result["status"] == "failed"
 
 
-@patch("agents.mac.agent.subprocess.run")
-def test_open_chrome(mock_run):
-    result = execute_job({
-        "action": "open_app",
-        "payload": {
-            "app": "chrome"
+
+@patch("agents.mac.app_discovery.subprocess.run")
+@patch("agents.mac.app_discovery.discover_apps")
+def test_open_chrome(mock_discover, mock_run):
+    mock_discover.return_value = [
+        {
+            "name": "Google Chrome",
+            "path": "/Applications/Google Chrome.app"
         }
-    })
+    ]
+
+    with patch(
+        "agents.mac.app_discovery.Path.is_dir",
+        return_value=True
+    ):
+        result = execute_job({
+            "action": "open_app",
+            "payload": {
+                "app": "chrome"
+            }
+        })
 
     mock_run.assert_called_once_with(
-        ["open", "-a", "Google Chrome"],
+        [
+            "open",
+            "-a",
+            "/Applications/Google Chrome.app"
+        ],
         check=True,
         timeout=15
     )
 
     assert result["status"] == "completed"
+

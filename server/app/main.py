@@ -171,8 +171,14 @@ def submit_job(request: CommandRequest):
     job_id = create_job(
         device_id=request.device,
         action=decision["action"],
-        payload={
-            "app": decision.get("app")
+        # payload={
+        #     "app": decision.get("app")
+        # }
+
+        payload = {
+            key: value
+            for key, value in decision.items()
+            if key != "action"
         }
     )
 

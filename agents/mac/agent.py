@@ -7,7 +7,11 @@ from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
+from .app_discovery import open_installed_app
+from .filesystem import find_files, open_file, inspect_file
 
+from .responses import build_response
+from .speech import speak
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(PROJECT_ROOT / ".env")
@@ -29,46 +33,43 @@ ALLOWED_APPS = {
 }
 
 
+
 def execute_job(job):
     action = job.get("action")
     payload = job.get("payload") or {}
 
     if action == "open_app":
         app_name = payload.get("app")
-        mac_app = ALLOWED_APPS.get(app_name)
 
-        if not mac_app:
+        if not isinstance(app_name, str) or not app_name.strip():
             return {
                 "status": "failed",
                 "result": {
-                    "error": "Application is not allowed"
+                    "error": "Application name is missing"
                 }
             }
 
-        try:
-            subprocess.run(
-                ["open", "-a", mac_app],
-                check=True,
-                timeout=15
-            )
+        outcome = open_installed_app(app_name)
 
+        if outcome["success"]:
             return {
                 "status": "completed",
                 "result": {
-                    "message": f"Opened {mac_app}"
+                    "message": f"Opened {outcome['app']}",
+                    "app": outcome["app"]
                 }
             }
 
-        except (subprocess.CalledProcessError,
-                subprocess.TimeoutExpired) as error:
-            return {
-                "status": "failed",
-                "result": {
-                    "error": str(error)
-                }
+        return {
+            "status": "failed",
+            "result": {
+                "error": outcome["error"]
             }
+        }
 
     if action == "get_time":
+        from datetime import datetime
+
         return {
             "status": "completed",
             "result": {
@@ -76,12 +77,72 @@ def execute_job(job):
             }
         }
 
+    
+    
+    if action in {"find_files", "open_file", "inspect_file"}:
+        query = payload.get("query", "")
+
+        if not isinstance(query, str) or not query.strip():
+            return {
+                "status": "failed",
+                "result": {
+                    "error": "File search query is missing"
+                }
+            }
+
+        matches = find_files(query)
+
+        if not matches:
+            return {
+                "status": "failed",
+                "result": {
+                    "error": f"No files found for: {query}"
+                }
+            }
+
+        if action == "find_files":
+            return {
+                "status": "completed",
+                "result": {
+                    "matches": matches
+                }
+            }
+
+        # Opening or inspecting requires one unambiguous match.
+        if len(matches) != 1:
+            return {
+                "status": "failed",
+                "result": {
+                    "error": "Multiple files matched. Be more specific.",
+                    "matches": matches
+                }
+            }
+
+        selected = matches[0]
+
+        if action == "open_file":
+            outcome = open_file(selected["path"])
+        else:
+            outcome = inspect_file(selected["path"])
+
+        return {
+            "status": (
+                "completed" if outcome["success"] else "failed"
+            ),
+            "result": outcome
+        }
+
+
+    # This must remain inside execute_job(),
+    # but outside the filesystem action block.
     return {
         "status": "failed",
         "result": {
-            "error": "Unsupported action"
+            "error": f"Unsupported action: {action}"
         }
     }
+
+
 
 
 def run_agent():
@@ -143,6 +204,15 @@ def run_agent():
                     )
 
                     outcome = execute_job(job)
+
+                    reply = build_response(job, outcome)
+
+                    print("JARVIS:", reply)
+
+                    try:
+                        speak(reply)
+                    except Exception as exc:
+                        print("Speech error:", exc)
 
                     result_response = client.post(
                         f"/agents/macbook/jobs/{job['id']}/result",
